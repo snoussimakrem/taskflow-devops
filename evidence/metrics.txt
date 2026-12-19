@@ -1,0 +1,10 @@
+# TYPE taskflow_requests_total counter
+taskflow_requests_total 18
+# TYPE taskflow_errors_total counter
+taskflow_errors_total 0
+# TYPE taskflow_rejected_total counter
+taskflow_rejected_total 7
+# TYPE taskflow_seconds_total counter
+taskflow_seconds_total 0.02000279900005353
+# TYPE taskflow_retries_total counter
+taskflow_retries_total 1
