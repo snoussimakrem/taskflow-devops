@@ -1,0 +1,46 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TaskFlow • Live</title>
+<style>
+*{box-sizing:border-box}body{background:#f1f4f8;color:#152b43;font:16px system-ui;margin:6vh auto;max-width:1000px;padding:0 24px}
+header,form,li,section{display:flex;align-items:center;gap:12px}header,li{justify-content:space-between}a,b{color:#007460}a{margin-left:16px}h1{letter-spacing:-2px;font-size:40px}section{flex-wrap:wrap}article,main{background:white;border:1px solid #dce2ea;padding:22px;border-radius:14px}article{flex:1;white-space:nowrap}strong{display:block;font-size:29px;margin-top:10px}main{margin:22px 0}input,button{font:inherit;border:1px solid #cdd6e1;padding:11px;border-radius:7px}input{min-width:0;flex:1}button{background:#154dbc;color:white;cursor:pointer}button:disabled{opacity:.45}button.secondary{color:#154dbc;background:white}ul{padding:0}li{padding:12px 0;border-bottom:1px solid #eee}span{flex:1;overflow-wrap:anywhere}small,footer{color:#50647a;overflow-wrap:anywhere}form{flex-wrap:wrap}h2{margin-top:0}
+</style>
+<header><h1>TaskFlow</h1><div><b id="live">Connecting</b><a href="/docs">API docs</a></div></header>
+<section><article>Requests<strong></strong></article><article>Mean latency<strong></strong></article><article>4xx / 5xx<strong></strong></article><article>Retries matched<strong></strong></article></section>
+<main><h2>Tasks</h2><form><input required maxlength="120" placeholder="What needs doing?" aria-label="Task title"><button>Add task</button><button type="button" class="secondary" id="retry" disabled>Replay last POST</button></form><ul></ul><small id="log" role="status"></small></main>
+<footer>Metrics refresh every two seconds. Health checks and metrics reads are excluded. <a href="/metrics">Raw counters</a></footer>
+<script>
+const el=s=>document.querySelector(s), input=el('input'), retry=el('#retry')
+let last
+async function refresh(){
+ try{
+ const r=await fetch('/metrics');if(!r.ok)throw Error()
+ const m=Object.fromEntries([...(await r.text()).matchAll(/^taskflow_(\w+)_total (.+)$/gm)].map(a=>[a[1],Number(a[2])]))
+ const values=[m.requests,(1000*m.seconds/(m.requests||1)).toFixed(1)+' ms',m.rejected+' / '+m.errors,m.retries]
+ document.querySelectorAll('strong').forEach((n,i)=>n.textContent=values[i]);el('#live').textContent='● Live'
+ }catch{el('#live').textContent='Offline'}
+}
+async function list(){
+ const rows=await (await fetch('/tasks')).json()
+ el('ul').replaceChildren()
+ for(const t of rows){
+ const li=document.createElement('li'), title=document.createElement('span')
+ title.textContent='#'+t.id+'  '+t.title;if(t.done)title.style.textDecoration='line-through'
+ li.append(title)
+ for(const [label,method] of [[t.done?'Undo':'Complete','PATCH'],['Delete','DELETE']]){
+ const btn=document.createElement('button');btn.className='secondary';btn.textContent=label
+ btn.onclick=()=>send(method,'/tasks/'+t.id,method==='PATCH'?{done:!t.done}:undefined);li.append(btn)}
+ el('ul').append(li)}
+ await refresh()
+}
+async function send(method,path,data,key){
+ try{
+ const headers={'Content-Type':'application/json'};if(key)headers['Idempotency-Key']=key
+ const r=await fetch(path,{method,headers,body:JSON.stringify(data)})
+ el('#log').textContent=method+' '+path+' → '+r.status+' '+await r.text()+' • Request ID '+r.headers.get('X-Request-ID')
+ await list()
+ }catch{el('#log').textContent='Connection failed. Retry when available.'}
+}
+el('form').onsubmit=e=>{e.preventDefault();if(!input.value.trim())return
+ last=['POST','/tasks',{title:input.value},crypto.randomUUID()];input.value='';retry.disabled=false;send(...last)}
+retry.onclick=()=>send(...last)
+list();setInterval(refresh,2000)
+</script></html>
