@@ -1,0 +1,81 @@
+name: TaskFlow delivery
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check size, test and scan
+        run: |
+          mkdir results
+          test "$(awk 'END {print NR}' app.py)" -lt 150
+          pip install -r requirements.txt httpx==0.28.1 bandit==1.9.4
+          python -m unittest -v >results/tests.jsonl
+          bandit app.py -f txt >results/bandit.txt
+      - name: Build and test Compose
+        run: |
+          docker compose up --build -d --wait --wait-timeout 90
+          curl -fsS http://127.0.0.1:8000/health
+          docker tag "$(docker compose images -q api | head -1)" taskflow:demo
+          docker compose down
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: taskflow
+      - name: Deploy and scan Kubernetes service
+        shell: bash
+        run: |
+          kind load docker-image taskflow:demo --name taskflow
+          kubectl apply -f k8s.yaml
+          kubectl rollout status deployment/taskflow --timeout=180s
+          kubectl port-forward service/taskflow 8000:80 >results/tunnel.log 2>&1 &
+          tunnel=$!
+          trap 'kill "$tunnel" || true' EXIT
+          curl --retry 12 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8000/health
+          python dast.py | tee results/dast.txt
+          curl -fsS http://127.0.0.1:8000/metrics >results/metrics.txt
+          kubectl logs deployment/taskflow >results/live.jsonl
+          kubectl get pods,svc,pvc >results/cluster.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence
+          path: results/
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: docker save taskflow:demo -o /tmp/image.tar
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: image
+          path: /tmp/image.tar
+          retention-days: 1
+  publish:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: image
+      - name: Publish tested image to GHCR
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker load -i image.tar
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA"
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag taskflow:demo "$image"
+          docker push "$image"
+          echo "Published `$image`" >> "$GITHUB_STEP_SUMMARY"
